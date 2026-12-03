@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest==9.2.0
+httpx2>=2.0.0
+alembic>=1.14,<2.0

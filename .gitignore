@@ -1,0 +1,87 @@
+# Python caches and test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local environments
+.venv/
+venv/
+env/
+ENV/
+*.env
+.env.*
+
+# Notebook checkpoints and local editor files
+.ipynb_checkpoints/
+Banking_Campaign_Prediction.ipynb
+*.ipynb
+DEMO_CREDENTIALS.md
+.vscode/
+.idea/
+
+# Operating-system files
+.DS_Store
+Thumbs.db
+
+# Temporary files and logs
+*.log
+*.tmp
+*.swp
+*.bak
+*.backup
+*.cache
+*.pid
+
+# Proprietary ML artifacts
+*.joblib
+*.pkl
+*.pickle
+models/*metadata*.json
+models/**/checkpoints/
+models/**/private/
+
+# Customer-level datasets and prediction exports
+bank-full.csv
+bank-additional*.csv
+**/*customer*.csv
+**/*prediction*.csv
+**/*ranked*.csv
+**/*capacity*.csv
+**/*export*.csv
+reports/*predictions*.csv
+reports/phase3_ranked_customers.csv
+reports/phase3_capacity_analysis.csv
+
+# Local runtime artifact cache
+.runtime/
+runtime-artifacts/
+frontend-preview/
+
+# Explicit secret protection
+.env
+.env.*
+!.env.example
+*.secret
+*.secrets
+*.credentials
+*.token
+credentials.*
+secrets.*
+*.pem
+*.key
+*.crt
+
+# Database backups
+*.sql
+*.sql.gz
+*.dump
+
+# Local database files
+*.db
+*.sqlite
+*.sqlite3
+
+# Local-only diagnostics
+test_db_connection.py
