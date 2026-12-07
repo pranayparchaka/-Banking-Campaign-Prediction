@@ -331,3 +331,95 @@ def test_mysql_tidb_information_schema_detection_skips_existing_users(monkeypatc
     assert "campaigns" not in dry.missing_tables
     assert dry.missing_tables == ["customers", "campaign_customers", "predictions", "contact_logs"]
     assert any("information_schema.TABLES" in sql for sql, _ in seen_queries)
+    assert dry.limitations
+
+
+def test_production_apply_requires_ack_when_tidb_check_constraints_disabled(monkeypatch) -> None:
+    from sqlalchemy import event, inspect as sa_inspect
+    import scripts.reconcile_production_schema as rec
+
+    engine = create_engine("sqlite:///:memory:")
+    ddl_meta = rec._build_ddl_metadata("sqlite")
+    with engine.begin() as conn:
+        for table_name in ("users", "customers", "campaigns"):
+            ddl_meta.tables[table_name].create(bind=conn)
+
+    monkeypatch.setattr(
+        rec,
+        "_verify_target_database",
+        lambda _conn, _mode, _confirm: "bankingai_prod",
+    )
+    monkeypatch.setattr(
+        rec,
+        "_inspect_check_constraint_mode",
+        lambda _conn: (False, "disabled (tidb_enable_check_constraint=0)"),
+    )
+
+    executed_sql: list[str] = []
+    commit_count = 0
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _record_sql(_conn, _cursor, statement, _parameters, _context, _executemany):
+        executed_sql.append(statement)
+
+    @event.listens_for(engine, "commit")
+    def _record_commit(_conn):
+        nonlocal commit_count
+        commit_count += 1
+
+    # Dry-run remains read-only and reports missing tables + CHECK limitation.
+    dry = rec.reconcile_schema(
+        engine,
+        mode="production",
+        apply=False,
+        confirm_database="bankingai_prod",
+        acknowledge_app_check_constraints=False,
+    )
+    assert dry.dry_run is True
+    assert dry.missing_tables == ["campaign_customers", "predictions", "contact_logs"]
+    assert dry.alembic_status == "dry_run_pending_tables"
+    assert any("NOT enforced" in item for item in dry.limitations)
+    assert commit_count == 0
+
+    # Production apply without ack must abort BEFORE any CREATE, ALTER, INSERT, or commit.
+    executed_sql.clear()
+    blocked = reconcile_schema(
+        engine,
+        mode="production",
+        apply=True,
+        confirm_database="bankingai_prod",
+        acknowledge_app_check_constraints=False,
+    )
+    assert blocked.schema_verified is False
+    assert blocked.alembic_recorded is False
+    assert blocked.alembic_status == "aborted_check_constraint_ack_required"
+    assert blocked.created_tables == []
+    assert blocked.added_columns == []
+    assert blocked.added_indexes == []
+    assert blocked.added_foreign_keys == []
+    assert any("--acknowledge-app-check-constraints" in item for item in blocked.conflicts)
+    assert any("NOT enforced" in item for item in blocked.limitations)
+    assert commit_count == 0
+    assert not any(
+        kw in stmt.upper()
+        for stmt in executed_sql
+        for kw in ("CREATE ", "ALTER ", "INSERT ")
+    )
+    assert set(sa_inspect(engine).get_table_names()) == {"users", "customers", "campaigns"}
+
+    # Production apply WITH ack creates missing tables, validates schema, and stamps 20261129_01.
+    allowed = reconcile_schema(
+        engine,
+        mode="production",
+        apply=True,
+        confirm_database="bankingai_prod",
+        acknowledge_app_check_constraints=True,
+    )
+    assert allowed.schema_verified is True
+    assert allowed.alembic_recorded is True
+    assert allowed.alembic_status == "recorded_head"
+    assert allowed.created_tables == ["campaign_customers", "predictions", "contact_logs"]
+    assert allowed.check_constraints_enforced == "disabled (tidb_enable_check_constraint=0)"
+    assert any("NOT enforced" in item for item in allowed.limitations)
+    assert allowed.conflicts == []
+    assert commit_count >= 1

@@ -7,6 +7,9 @@ Safety guarantees:
   for indexes that share a ForeignKeyConstraint name.
 - Validates all tables, columns, nullability, indexes, unique constraints,
   and foreign keys before recording Alembic revision 20261129_01.
+- Does NOT claim database-level CHECK constraint parity when TiDB
+  tidb_enable_check_constraint is disabled; requires explicit acknowledgement
+  of application-enforced CHECK validation before stamping in production.
 - Never prints database credentials or connection strings.
 """
 
@@ -48,6 +51,8 @@ class ReconciliationReport:
     added_indexes: list[str] = field(default_factory=list)
     added_foreign_keys: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
+    limitations: list[str] = field(default_factory=list)
+    check_constraints_enforced: str = "unverified"
     schema_verified: bool = False
     alembic_recorded: bool = False
     alembic_status: str = "not_checked"
@@ -359,12 +364,28 @@ def _verify_target_database(connection: Connection, mode: str, confirm_database:
     return db_name
 
 
+def _inspect_check_constraint_mode(connection: Connection) -> tuple[bool, str]:
+    """Return whether DB-level CHECK constraints are enabled and a human-readable status."""
+    if connection.dialect.name not in {"mysql", "mariadb"}:
+        return True, "sqlite_native"
+    try:
+        raw = connection.execute(
+            text("SELECT @@GLOBAL.tidb_enable_check_constraint")
+        ).scalar_one_or_none()
+    except Exception:
+        return False, "disabled_or_unverified (TiDB CHECK constraints not verified)"
+    if str(raw).strip().upper() in {"1", "ON", "TRUE"}:
+        return True, "enabled (tidb_enable_check_constraint=ON)"
+    return False, "disabled (tidb_enable_check_constraint=0)"
+
+
 def reconcile_schema(
     target_engine: Engine,
     *,
     mode: str = "production",
     apply: bool = False,
     confirm_database: str | None = None,
+    acknowledge_app_check_constraints: bool = False,
 ) -> ReconciliationReport:
     """Inspect and optionally reconcile missing schema objects idempotently."""
     if apply and mode == "production" and confirm_database != PRODUCTION_DATABASE_NAME:
@@ -375,6 +396,24 @@ def reconcile_schema(
     with target_engine.connect() as connection:
         db_name = _verify_target_database(connection, mode, confirm_database)
         report = ReconciliationReport(database_name=db_name, dry_run=not apply)
+        check_enabled, check_status = _inspect_check_constraint_mode(connection)
+        report.check_constraints_enforced = check_status
+        if not check_enabled:
+            report.limitations.append(
+                "TiDB CHECK constraints are disabled (tidb_enable_check_constraint=0); "
+                "database-level CHECK constraint parity is NOT enforced."
+            )
+            report.limitations.append(
+                "CHECK constraints for customers, campaigns, campaign_customers, "
+                "predictions, and contact_logs rely on application-level validation."
+            )
+            if apply and mode == "production" and not acknowledge_app_check_constraints:
+                report.conflicts.append(
+                    "Refusing production apply while TiDB CHECK constraints are disabled "
+                    "without --acknowledge-app-check-constraints."
+                )
+                report.alembic_status = "aborted_check_constraint_ack_required"
+                return report
         existing_tables = _list_existing_tables(connection, db_name)
         dialect_name = connection.dialect.name
         schema_arg = db_name if dialect_name in {"mysql", "mariadb"} else None
@@ -459,7 +498,7 @@ def reconcile_schema(
             report.alembic_status = "aborted_schema_conflicts"
             return report
 
-        # Schema is 100% verified against models.py; check/record alembic_version safely.
+        # Structural schema is verified against models.py; check/record alembic_version safely.
         existing_tables = _list_existing_tables(connection, db_name)
         if "alembic_version" in existing_tables:
             revs = [
@@ -528,6 +567,14 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Explicit database name confirmation required when --apply is set.",
     )
+    parser.add_argument(
+        "--acknowledge-app-check-constraints",
+        action="store_true",
+        help=(
+            "Explicitly acknowledge that TiDB CHECK constraints are disabled and "
+            "enforced at the application layer before stamping 20261129_01 in production."
+        ),
+    )
     args = parser.parse_args(argv)
 
     report = reconcile_schema(
@@ -535,6 +582,7 @@ def main(argv: list[str] | None = None) -> int:
         mode=args.mode,
         apply=args.apply,
         confirm_database=args.confirm_database,
+        acknowledge_app_check_constraints=args.acknowledge_app_check_constraints,
     )
 
     print(f"Database: {report.database_name}")
@@ -544,8 +592,13 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Added columns: {report.added_columns or 'none'}")
     print(f"Added indexes: {report.added_indexes or 'none'}")
     print(f"Added foreign keys: {report.added_foreign_keys or 'none'}")
+    print(f"CHECK constraints: {report.check_constraints_enforced}")
     print(f"Schema verified: {report.schema_verified}")
     print(f"Alembic status: {report.alembic_status}")
+    if report.limitations:
+        print("Limitations:")
+        for item in report.limitations:
+            print(f"  - {item}")
     if report.conflicts:
         print("Conflicts / Issues:")
         for item in report.conflicts:

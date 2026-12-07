@@ -3,12 +3,23 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import List, Literal
+from typing import Any, List, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 CampaignStatus = Literal["planned", "active", "completed", "cancelled"]
+AssignmentStatus = Literal["assigned", "contacted", "completed", "removed"]
+ContactChannel = Literal["phone", "email", "sms", "other"]
+ContactOutcome = Literal[
+    "connected",
+    "not_connected",
+    "interested",
+    "not_interested",
+    "callback_requested",
+    "subscribed",
+    "other",
+]
 
 
 class CustomerAttributes(BaseModel):
@@ -148,15 +159,16 @@ class AssignmentCreate(BaseModel):
 
     campaign_id: int = Field(..., ge=1)
     customer_id: str = Field(..., min_length=1, max_length=50)
-    assignment_status: str = Field(default="assigned", min_length=1, max_length=30)
+    assignment_status: AssignmentStatus = Field(default="assigned", max_length=20)
     assigned_to_user_id: int | None = Field(default=None, ge=1)
 
-    @field_validator("customer_id", "assignment_status")
+    @field_validator("customer_id", "assignment_status", mode="before")
     @classmethod
-    def strip_nonempty_values(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("value must not be blank")
+    def strip_nonempty_values(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                raise ValueError("value must not be blank")
         return value
 
 
@@ -165,15 +177,16 @@ class AssignmentStatusUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    assignment_status: str = Field(..., min_length=1, max_length=30)
+    assignment_status: AssignmentStatus = Field(..., max_length=20)
     assigned_to_user_id: int | None = Field(default=None, ge=1)
 
-    @field_validator("assignment_status")
+    @field_validator("assignment_status", mode="before")
     @classmethod
-    def strip_assignment_status(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("assignment_status must not be blank")
+    def strip_assignment_status(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                raise ValueError("assignment_status must not be blank")
         return value
 
 
@@ -221,8 +234,8 @@ class ContactCreate(BaseModel):
 
     customer_id: str = Field(..., min_length=1, max_length=50)
     campaign_id: int | None = Field(default=None, ge=1)
-    contact_channel: str = Field(..., min_length=1, max_length=50)
-    contact_outcome: str = Field(..., min_length=1, max_length=50)
+    contact_channel: ContactChannel = Field(..., max_length=20)
+    contact_outcome: ContactOutcome = Field(..., max_length=30)
     contact_duration_seconds: int | None = Field(default=None, ge=0)
     notes: str | None = Field(default=None, max_length=1000)
 
@@ -230,12 +243,14 @@ class ContactCreate(BaseModel):
         "customer_id",
         "contact_channel",
         "contact_outcome",
+        mode="before",
     )
     @classmethod
-    def strip_required_strings(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("value must not be blank")
+    def strip_required_strings(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                raise ValueError("value must not be blank")
         return value
 
     @field_validator("notes")
