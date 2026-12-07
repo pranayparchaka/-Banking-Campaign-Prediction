@@ -12,7 +12,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import inspect, text
 
+from .database import engine
 from .data_service import ProjectDataService
 from .explanation_service import ExplanationService
 from .ml_service import BankingModelService
@@ -81,8 +83,53 @@ def _json_safe(value):
     return str(value)
 
 
+REQUIRED_SCHEMA_TABLES = frozenset(
+    {
+        "users",
+        "customers",
+        "campaigns",
+        "campaign_customers",
+        "predictions",
+        "contact_logs",
+    }
+)
+EXPECTED_ALEMBIC_REVISION = "20261129_01"
+
+
+def verify_production_schema(db_engine=None) -> None:
+    """Verify required tables and Alembic head revision before serving production traffic."""
+    target_engine = db_engine or engine
+    table_names = set(inspect(target_engine).get_table_names())
+    missing_tables = sorted(REQUIRED_SCHEMA_TABLES - table_names)
+    if missing_tables:
+        raise RuntimeError(
+            "Production database schema is incomplete; missing tables: "
+            + ", ".join(missing_tables)
+            + ". Run 'alembic upgrade head' against the target database."
+        )
+    if "alembic_version" not in table_names:
+        raise RuntimeError(
+            "Production database is missing the 'alembic_version' table. "
+            "Run 'alembic upgrade head' against the target database."
+        )
+    with target_engine.connect() as connection:
+        revisions = [
+            row[0]
+            for row in connection.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).fetchall()
+        ]
+    if EXPECTED_ALEMBIC_REVISION not in revisions:
+        raise RuntimeError(
+            f"Production database Alembic revision {revisions!r} does not match "
+            f"expected head {EXPECTED_ALEMBIC_REVISION!r}. Run 'alembic upgrade head'."
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if os.getenv("APP_ENV", "development").strip().lower() == "production":
+        verify_production_schema()
     app.state.model_service = BankingModelService(PROJECT_ROOT)
     app.state.data_service = ProjectDataService(PROJECT_ROOT)
     app.state.explanation_service = ExplanationService(PROJECT_ROOT, app.state.model_service)

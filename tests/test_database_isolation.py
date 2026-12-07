@@ -35,3 +35,78 @@ def test_missing_environment_value_is_rejected(monkeypatch):
     monkeypatch.delenv("TEST_DATABASE_URL", raising=False)
     with pytest.raises(RuntimeError, match="TEST_DATABASE_URL is required"):
         validate_test_database_url()
+
+
+class _FakeInspector:
+    def __init__(self, tables):
+        self._tables = tables
+
+    def get_table_names(self):
+        return list(self._tables)
+
+
+class _FakeResult:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def fetchall(self):
+        return list(self._rows)
+
+
+class _FakeConnection:
+    def __init__(self, revisions):
+        self._revisions = revisions
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+    def execute(self, statement):
+        return _FakeResult([(rev,) for rev in self._revisions])
+
+
+class _FakeEngine:
+    def __init__(self, revisions):
+        self._revisions = revisions
+
+    def connect(self):
+        return _FakeConnection(self._revisions)
+
+
+def test_verify_production_schema_rejects_missing_tables(monkeypatch):
+    from backend import main as backend_main
+
+    monkeypatch.setattr(
+        backend_main,
+        "inspect",
+        lambda _engine: _FakeInspector(["campaigns", "alembic_version"]),
+    )
+    with pytest.raises(RuntimeError, match="missing tables: .*users"):
+        backend_main.verify_production_schema(_FakeEngine(["20261129_01"]))
+
+
+def test_verify_production_schema_rejects_incorrect_alembic_revision(monkeypatch):
+    from backend import main as backend_main
+
+    all_tables = sorted(backend_main.REQUIRED_SCHEMA_TABLES | {"alembic_version"})
+    monkeypatch.setattr(
+        backend_main,
+        "inspect",
+        lambda _engine: _FakeInspector(all_tables),
+    )
+    with pytest.raises(RuntimeError, match="does not match expected head"):
+        backend_main.verify_production_schema(_FakeEngine(["20261128_00_initial_schema"]))
+
+
+def test_verify_production_schema_accepts_valid_head_schema(monkeypatch):
+    from backend import main as backend_main
+
+    all_tables = sorted(backend_main.REQUIRED_SCHEMA_TABLES | {"alembic_version"})
+    monkeypatch.setattr(
+        backend_main,
+        "inspect",
+        lambda _engine: _FakeInspector(all_tables),
+    )
+    backend_main.verify_production_schema(_FakeEngine(["20261129_01"]))
