@@ -210,3 +210,124 @@ def test_production_mode_refuses_non_prod_database_and_missing_confirmation(tmp_
             confirm_database="bankingai_db",
         )
     engine.dispose()
+
+
+def test_stale_inspector_cache_does_not_cause_duplicate_create_table(tmp_path, monkeypatch):
+    """Simulate a stale SQLAlchemy inspector cache returning [] while users already exists."""
+    import scripts.reconcile_production_schema as rec
+
+    db_file = tmp_path / "stale_cache.db"
+    engine = create_engine(f"sqlite:///{db_file}")
+
+    with engine.begin() as conn:
+        _build_ddl_metadata("sqlite").tables["users"].create(bind=conn)
+
+    real_inspect = rec.inspect
+
+    class _StaleInspectorProxy:
+        def __init__(self, inner):
+            self._inner = inner
+            self.cleared = False
+
+        @property
+        def dialect(self):
+            return self._inner.dialect
+
+        def clear_cache(self):
+            self.cleared = True
+            if hasattr(self._inner, "clear_cache"):
+                self._inner.clear_cache()
+
+        def get_table_names(self, *args, **kwargs):
+            # Simulate stale cache returning empty list even though users exists
+            return []
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    proxies = []
+
+    def _stale_inspect(conn):
+        proxy = _StaleInspectorProxy(real_inspect(conn))
+        proxies.append(proxy)
+        return proxy
+
+    monkeypatch.setattr(rec, "inspect", _stale_inspect)
+
+    # Dry-run must detect users via uncached _table_exists and report only the 5 missing tables
+    dry = reconcile_schema(engine, mode="isolated", apply=False, confirm_database="stale_cache")
+    assert "users" not in dry.missing_tables
+    assert len(dry.missing_tables) == 5
+
+    # Apply must NOT attempt CREATE TABLE users (would fail) and must create only the 5 missing tables
+    applied = reconcile_schema(engine, mode="isolated", apply=True, confirm_database="stale_cache")
+    assert "users" not in applied.created_tables
+    assert len(applied.created_tables) == 5
+    assert applied.schema_verified is True
+    assert any(p.cleared for p in proxies)
+    engine.dispose()
+
+
+def test_mysql_tidb_information_schema_detection_skips_existing_users(monkeypatch):
+    """Simulate MySQL/TiDB connection where bankingai_prod.users already exists."""
+    import scripts.reconcile_production_schema as rec
+
+    seen_queries = []
+
+    class _FakeScalarResult:
+        def __init__(self, val=None, rows=None):
+            self._val = val
+            self._rows = rows or []
+
+        def scalar(self):
+            return self._val
+
+        def scalar_one_or_none(self):
+            return self._val
+
+        def fetchall(self):
+            return list(self._rows)
+
+    class _FakeMySQLDialect:
+        name = "mysql"
+
+    class _FakeMySQLConnection:
+        dialect = _FakeMySQLDialect()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def execute(self, stmt, params=None):
+            sql = str(stmt)
+            seen_queries.append((sql, params))
+            if "SELECT DATABASE()" in sql:
+                return _FakeScalarResult(val="bankingai_prod")
+            if "SELECT TABLE_NAME FROM information_schema.TABLES" in sql:
+                assert params == {"schema_name": "bankingai_prod"}
+                return _FakeScalarResult(rows=[("users",), ("campaigns",)])
+            if "SELECT COUNT(*) FROM information_schema.TABLES" in sql:
+                assert params["schema_name"] == "bankingai_prod"
+                exists = 1 if params["table_name"].lower() in {"users", "campaigns"} else 0
+                return _FakeScalarResult(val=exists)
+            raise AssertionError(f"Unexpected SQL: {sql}")
+
+    class _FakeMySQLEngine:
+        def connect(self):
+            return _FakeMySQLConnection()
+
+    class _DummyInspector:
+        dialect = _FakeMySQLDialect()
+
+        def clear_cache(self):
+            pass
+
+    monkeypatch.setattr(rec, "inspect", lambda _conn: _DummyInspector())
+
+    dry = reconcile_schema(_FakeMySQLEngine(), mode="production", apply=False)
+    assert "users" not in dry.missing_tables
+    assert "campaigns" not in dry.missing_tables
+    assert dry.missing_tables == ["customers", "campaign_customers", "predictions", "contact_logs"]
+    assert any("information_schema.TABLES" in sql for sql, _ in seen_queries)

@@ -160,9 +160,9 @@ def _build_create_table_ddl(table: sa.Table, dialect_name: str) -> sa.Table:
 
 
 def _existing_index_columns(
-    inspector: Any, table_name: str
+    inspector: Any, table_name: str, *, schema: str | None = None
 ) -> tuple[set[str], set[tuple[str, ...]], set[tuple[str, ...]]]:
-    indexes = inspector.get_indexes(table_name)
+    indexes = inspector.get_indexes(table_name, schema=schema)
     names = {idx["name"] for idx in indexes if idx.get("name")}
     col_sets = {tuple(idx.get("column_names") or ()) for idx in indexes}
     unique_cols = {
@@ -170,7 +170,7 @@ def _existing_index_columns(
         for idx in indexes
         if idx.get("unique")
     }
-    for uq in inspector.get_unique_constraints(table_name):
+    for uq in inspector.get_unique_constraints(table_name, schema=schema):
         if uq.get("name"):
             names.add(uq["name"])
         cols_tuple = tuple(uq.get("column_names") or ())
@@ -179,9 +179,11 @@ def _existing_index_columns(
     return names, col_sets, unique_cols
 
 
-def _existing_fk_signatures(inspector: Any, table_name: str) -> set[tuple[tuple[str, ...], str, tuple[str, ...]]]:
+def _existing_fk_signatures(
+    inspector: Any, table_name: str, *, schema: str | None = None
+) -> set[tuple[tuple[str, ...], str, tuple[str, ...]]]:
     sigs = set()
-    for fk in inspector.get_foreign_keys(table_name):
+    for fk in inspector.get_foreign_keys(table_name, schema=schema):
         sigs.add(
             (
                 tuple(fk.get("constrained_columns") or ()),
@@ -202,20 +204,85 @@ def _types_compatible(expected_type: Any, actual_type: Any, dialect_name: str) -
     return False
 
 
-def validate_existing_schema(inspector: Any, report: ReconciliationReport) -> bool:
+def _fresh_inspector(connection: Connection) -> Any:
+    """Return a SQLAlchemy Inspector with any connection-level reflection cache cleared."""
+    inspector = inspect(connection)
+    if hasattr(inspector, "clear_cache"):
+        inspector.clear_cache()
+    return inspector
+
+
+def _list_existing_tables(connection: Connection, db_name: str) -> set[str]:
+    """Query existing base tables directly from the active connection without @reflection.cache."""
+    dialect_name = connection.dialect.name
+    if dialect_name in {"mysql", "mariadb"}:
+        rows = connection.execute(
+            text(
+                "SELECT TABLE_NAME FROM information_schema.TABLES "
+                "WHERE TABLE_SCHEMA = :schema_name AND UPPER(TABLE_TYPE) = 'BASE TABLE'"
+            ),
+            {"schema_name": db_name},
+        ).fetchall()
+        return {str(row[0]).lower() for row in rows}
+    if dialect_name == "sqlite":
+        rows = connection.execute(
+            text("SELECT name FROM sqlite_master WHERE type = 'table'")
+        ).fetchall()
+        return {str(row[0]).lower() for row in rows}
+    return {name.lower() for name in _fresh_inspector(connection).get_table_names()}
+
+
+def _table_exists(connection: Connection, table_name: str, db_name: str) -> bool:
+    """Uncached per-table existence check scoped to the exact active database/schema."""
+    dialect_name = connection.dialect.name
+    if dialect_name in {"mysql", "mariadb"}:
+        count = connection.execute(
+            text(
+                "SELECT COUNT(*) FROM information_schema.TABLES "
+                "WHERE TABLE_SCHEMA = :schema_name AND LOWER(TABLE_NAME) = LOWER(:table_name)"
+            ),
+            {"schema_name": db_name, "table_name": table_name},
+        ).scalar()
+        return bool(count)
+    if dialect_name == "sqlite":
+        count = connection.execute(
+            text(
+                "SELECT COUNT(*) FROM sqlite_master "
+                "WHERE type = 'table' AND LOWER(name) = LOWER(:table_name)"
+            ),
+            {"table_name": table_name},
+        ).scalar()
+        return bool(count)
+    return table_name.lower() in _list_existing_tables(connection, db_name)
+
+
+def validate_existing_schema(
+    inspector: Any,
+    report: ReconciliationReport,
+    *,
+    connection: Connection | None = None,
+    db_name: str | None = None,
+) -> bool:
     """Validate all 6 tables, columns, nullability, indexes, unique constraints, and FKs."""
-    existing_tables = set(inspector.get_table_names())
     dialect_name = inspector.dialect.name
+    if connection is not None and db_name is not None:
+        existing_tables = _list_existing_tables(connection, db_name)
+    else:
+        existing_tables = {name.lower() for name in inspector.get_table_names()}
+    schema_arg = db_name if dialect_name in {"mysql", "mariadb"} and db_name else None
     ok = True
 
     for table_name in TABLE_ORDER:
         expected_table = Base.metadata.tables[table_name]
-        if table_name not in existing_tables:
+        if table_name.lower() not in existing_tables:
             report.conflicts.append(f"Missing required table '{table_name}'.")
             ok = False
             continue
 
-        actual_cols = {col["name"]: col for col in inspector.get_columns(table_name)}
+        actual_cols = {
+            col["name"]: col
+            for col in inspector.get_columns(table_name, schema=schema_arg)
+        }
         for exp_col in expected_table.columns:
             if exp_col.name not in actual_cols:
                 report.conflicts.append(
@@ -238,7 +305,9 @@ def validate_existing_schema(inspector: Any, report: ReconciliationReport) -> bo
                     )
                     ok = False
 
-        idx_names, idx_cols, unique_cols = _existing_index_columns(inspector, table_name)
+        idx_names, idx_cols, unique_cols = _existing_index_columns(
+            inspector, table_name, schema=schema_arg
+        )
         for exp_idx in expected_table.indexes:
             cols_tuple = tuple(c.name for c in exp_idx.columns)
             if exp_idx.name not in idx_names and cols_tuple not in idx_cols:
@@ -256,7 +325,7 @@ def validate_existing_schema(inspector: Any, report: ReconciliationReport) -> bo
                     )
                     ok = False
 
-        fk_sigs = _existing_fk_signatures(inspector, table_name)
+        fk_sigs = _existing_fk_signatures(inspector, table_name, schema=schema_arg)
         for const in expected_table.constraints:
             if isinstance(const, sa.ForeignKeyConstraint):
                 sig = (
@@ -306,24 +375,29 @@ def reconcile_schema(
     with target_engine.connect() as connection:
         db_name = _verify_target_database(connection, mode, confirm_database)
         report = ReconciliationReport(database_name=db_name, dry_run=not apply)
-        inspector = inspect(connection)
-        existing_tables = set(inspector.get_table_names())
+        existing_tables = _list_existing_tables(connection, db_name)
         dialect_name = connection.dialect.name
+        schema_arg = db_name if dialect_name in {"mysql", "mariadb"} else None
 
         ddl_metadata = _build_ddl_metadata(dialect_name) if apply else None
         for table_name in TABLE_ORDER:
-            if table_name not in existing_tables:
-                report.missing_tables.append(table_name)
-                if apply and ddl_metadata is not None:
-                    ddl_metadata.tables[table_name].create(bind=connection, checkfirst=False)
-                    report.created_tables.append(table_name)
+            # Re-check existence directly against the active database before each CREATE TABLE.
+            if _table_exists(connection, table_name, db_name):
+                continue
+            report.missing_tables.append(table_name)
+            if apply and ddl_metadata is not None:
+                ddl_metadata.tables[table_name].create(bind=connection, checkfirst=False)
+                report.created_tables.append(table_name)
 
-        # Re-inspect after any table creations to check incremental 20261129_01 column/index/FK
-        inspector = inspect(connection)
-        existing_tables = set(inspector.get_table_names())
+        # Refresh inspector and clear @reflection.cache after any DDL.
+        inspector = _fresh_inspector(connection)
+        existing_tables = _list_existing_tables(connection, db_name)
 
         if "campaign_customers" in existing_tables:
-            cc_cols = {c["name"] for c in inspector.get_columns("campaign_customers")}
+            cc_cols = {
+                c["name"]
+                for c in inspector.get_columns("campaign_customers", schema=schema_arg)
+            }
             if "assigned_to_user_id" not in cc_cols:
                 if apply:
                     col_type = "INT UNSIGNED NULL" if dialect_name in {"mysql", "mariadb"} else "INTEGER NULL"
@@ -336,8 +410,10 @@ def reconcile_schema(
                         "Dry-run: 'campaign_customers' is missing 'assigned_to_user_id' (20261129_01)."
                     )
 
-            inspector = inspect(connection)
-            idx_names, idx_cols, _ = _existing_index_columns(inspector, "campaign_customers")
+            inspector = _fresh_inspector(connection)
+            idx_names, idx_cols, _ = _existing_index_columns(
+                inspector, "campaign_customers", schema=schema_arg
+            )
             if (
                 "ix_campaign_customers_assigned_to_user_id" not in idx_names
                 and ("assigned_to_user_id",) not in idx_cols
@@ -355,7 +431,9 @@ def reconcile_schema(
                         "Dry-run: 'campaign_customers' is missing index 'ix_campaign_customers_assigned_to_user_id'."
                     )
 
-            fk_sigs = _existing_fk_signatures(inspector, "campaign_customers")
+            fk_sigs = _existing_fk_signatures(
+                inspector, "campaign_customers", schema=schema_arg
+            )
             if (("assigned_to_user_id",), "users", ("user_id",)) not in fk_sigs:
                 if apply and dialect_name in {"mysql", "mariadb"}:
                     connection.execute(
@@ -369,18 +447,20 @@ def reconcile_schema(
                     report.added_foreign_keys.append("fk_campaign_customers_assigned_to_user")
 
         # Validate complete schema before touching alembic_version
-        inspector = inspect(connection)
+        inspector = _fresh_inspector(connection)
         if not apply and report.missing_tables:
             report.schema_verified = False
             report.alembic_status = "dry_run_pending_tables"
             return report
 
-        if not validate_existing_schema(inspector, report):
+        if not validate_existing_schema(
+            inspector, report, connection=connection, db_name=db_name
+        ):
             report.alembic_status = "aborted_schema_conflicts"
             return report
 
         # Schema is 100% verified against models.py; check/record alembic_version safely.
-        existing_tables = set(inspector.get_table_names())
+        existing_tables = _list_existing_tables(connection, db_name)
         if "alembic_version" in existing_tables:
             revs = [
                 r[0]
