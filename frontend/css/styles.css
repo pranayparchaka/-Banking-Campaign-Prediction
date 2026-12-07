@@ -607,6 +607,11 @@ button {
   gap:10px
 }
 
+.topbar-actions .btn,
+.date-control .date-chip {
+  white-space:nowrap
+}
+
 .date-chip,.icon-btn {
   border:1px solid var(--line);
   border-radius:9px;
@@ -637,8 +642,8 @@ button {
 
 @keyframes fade {
   from {
-    opacity:0;
-    transform:translateY(7px)
+    opacity:1;
+    transform:translateY(4px)
   }
   to {
     opacity:1;
@@ -1474,14 +1479,27 @@ button {
     padding:0 18px 45px
   }
   .topbar {
-    min-height:100px;
+    min-height:auto;
+    padding:16px 0;
+    flex-wrap:wrap;
+    gap:10px 14px;
     justify-content:flex-start
+  }
+  .topbar > div:not(.topbar-actions) {
+    flex:1 1 200px;
+    min-width:0
   }
   .topbar h1 {
     font-size:19px
   }
   .topbar-actions {
-    margin-left:auto
+    margin-left:auto;
+    flex-wrap:wrap;
+    gap:8px
+  }
+  .topbar-actions .btn,
+  .date-control .date-chip {
+    white-space:nowrap
   }
   .date-chip,.icon-btn {
     display:none
@@ -1868,6 +1886,13 @@ button {
   box-shadow:0 0 0 2px rgba(239,68,68,.12)
 }
 
+.field-error {
+  color:#ff9aa4;
+  margin:10px 0 0;
+  font-size:11px;
+  font-weight:600
+}
+
 .csv-import-panel {
   max-width:920px
 }
@@ -2239,6 +2264,17 @@ button {
 }
 
 @media(max-width:560px) {
+  .topbar-actions {
+    width:100%;
+    margin-left:0;
+    justify-content:flex-start;
+    gap:8px
+  }
+  .topbar-actions .btn,
+  .date-control .date-chip {
+    min-height:40px;
+    white-space:nowrap
+  }
   .staff-detail-grid,.staff-form-grid {
     grid-template-columns:1fr
   }
@@ -3028,6 +3064,16 @@ button {
 }
 
 @media(max-width:900px) {
+  .topbar {
+    min-height:auto;
+    padding:16px 0;
+    flex-wrap:wrap;
+    gap:10px 14px
+  }
+  .topbar-actions {
+    flex-wrap:wrap;
+    gap:8px
+  }
   .admin-users-grid {
     grid-template-columns:1fr
   }

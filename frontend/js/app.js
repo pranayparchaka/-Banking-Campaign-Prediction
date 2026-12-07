@@ -152,8 +152,52 @@
   function resetPredictionResult() { predictionExplanationVersion += 1;
     if (!$('predictionResult')) return;
     $('predictionResult').innerHTML = '<div class="empty-state"><div class="empty-icon">✳</div><h3>AI-Powered Prediction</h3><p>Complete the four steps to view a calibrated probability estimate and raw ranking score.</p><div class="assurance-list"><span>✓ Calibrated probability</span><span>✓ Separate ranking score</span><span>✓ Pre-call attributes only</span></div></div>'; }
+  const NUMBER_RULES = {
+    age: { min: 18, max: 100, integer: true, label: 'Age' },
+    day: { min: 1, max: 31, integer: true, label: 'Contact Day' },
+    campaign: { min: 1, integer: true, label: 'Campaign Contacts' },
+    pdays: { min: -1, integer: true, label: 'Days Since Prior Contact' },
+    previous: { min: 0, integer: true, label: 'Previous Contacts' },
+  };
+  function numberInputAttrs(key) {
+    const rule = NUMBER_RULES[key];
+    if (!rule) return 'step="any"';
+    const parts = [rule.integer ? 'step="1"' : 'step="any"'];
+    if (rule.min !== undefined) parts.push(`min="${rule.min}"`);
+    if (rule.max !== undefined) parts.push(`max="${rule.max}"`);
+    return parts.join(' ');
+  }
+  function setWizardValidationError(message = '') {
+    const el = $('wizardValidationError');
+    if (!el) return;
+    el.textContent = message;
+    el.classList.toggle('hidden', !message);
+  }
+  function validatePredictionField(key, rawValue) {
+    const def = FIELD_DEFINITIONS.find(f => f[0] === key);
+    const label = def ? def[1] : key;
+    const type = def ? def[2] : 'text';
+    const trimmed = String(rawValue ?? '').trim();
+    if (!trimmed) return `${label} is required.`;
+    if (type !== 'number') return null;
+    const num = Number(trimmed);
+    if (!Number.isFinite(num)) return `${label} must be a valid number.`;
+    const rule = NUMBER_RULES[key];
+    if (!rule) return null;
+    if (rule.integer && !Number.isInteger(num)) {
+      return `${rule.label} must be a whole number.`;
+    }
+    if (rule.min !== undefined && rule.max !== undefined && (num < rule.min || num > rule.max)) {
+      return `${rule.label} must be between ${rule.min} and ${rule.max}.`;
+    }
+    if (rule.min !== undefined && num < rule.min) {
+      return `${rule.label} must be at least ${rule.min}.`;
+    }
+    return null;
+  }
   function renderFields() { const keys = steps[wizardStep].keys;
-    $('predictionForm').innerHTML = keys.map(k => { const [, label, type, value] = FIELD_DEFINITIONS.find(f => f[0] === k); const current = wizardData[k] ?? value; if (k === 'customer_id') return `<div class="field full"><label for="field-${k}">${label}</label><div class="input-with-action"><input id="field-${k}" name="${k}" type="${type}" value="${esc(current)}" required><button class="btn btn-outline" id="loadPredictionCustomerButton" type="button">Load customer</button></div><p class="input-help" id="predictionLookupStatus">Enter a customer ID to load its saved details, or edit the fields manually.</p></div>`; return `<div class="field"><label for="field-${k}">${label}</label><input id="field-${k}" name="${k}" type="${type}" value="${esc(current)}" ${type === 'number' ? 'step="any"' : ''} required></div>`; }).join('');
+    setWizardValidationError('');
+    $('predictionForm').innerHTML = keys.map(k => { const [, label, type, value] = FIELD_DEFINITIONS.find(f => f[0] === k); const current = wizardData[k] ?? value; if (k === 'customer_id') return `<div class="field full"><label for="field-${k}">${label}</label><div class="input-with-action"><input id="field-${k}" name="${k}" type="${type}" value="${esc(current)}" required><button class="btn btn-outline" id="loadPredictionCustomerButton" type="button">Load customer</button></div><p class="input-help" id="predictionLookupStatus">Enter a customer ID to load its saved details, or edit the fields manually.</p></div>`; return `<div class="field"><label for="field-${k}">${label}</label><input id="field-${k}" name="${k}" type="${type}" value="${esc(current)}" ${type === 'number' ? numberInputAttrs(k) : ''} required></div>`; }).join('');
     $('wizardTitle').textContent = steps[wizardStep].title;
     $('wizardHelp').textContent = steps[wizardStep].help;
     $('wizardEyebrow').textContent = `STEP 0${wizardStep + 1}`;
@@ -163,10 +207,11 @@
     $('loadPredictionCustomerButton')?.addEventListener('click', loadPredictionCustomer);
     $('field-customer_id')?.addEventListener('input', () => { loadedPredictionCustomerId = null; resetPredictionResult(); });
     document.querySelectorAll('#predictionStepper .step').forEach((step, index) => { step.classList.toggle('active', index === wizardStep); step.classList.toggle('done', index < wizardStep); }); }
-  function validateWizardStep() { let valid = true, firstInvalid = null;
-    steps[wizardStep].keys.forEach(key => { const input = $(`field-${key}`); if (!input) return; const value = input.value.trim(); const invalid = !value || (input.type === 'number' && !Number.isFinite(Number(value))); input.classList.toggle('input-invalid', invalid); if (invalid) { valid = false; firstInvalid ??= input; } });
+  function validateWizardStep() { let valid = true, firstInvalid = null, firstMessage = '';
+    steps[wizardStep].keys.forEach(key => { const input = $(`field-${key}`); if (!input) return; const errorMessage = validatePredictionField(key, input.value); const invalid = Boolean(errorMessage); input.classList.toggle('input-invalid', invalid); if (invalid) { valid = false; if (!firstInvalid) { firstInvalid = input; firstMessage = errorMessage; } } });
+    setWizardValidationError(firstMessage);
     if (firstInvalid) { firstInvalid.focus();
-      alertMsg('Complete all required fields with valid values before continuing.'); } return valid; }
+      alertMsg(firstMessage || 'Complete all required fields with valid values before continuing.'); } return valid; }
   function saveWizardStep() { steps[wizardStep].keys.forEach(key => { const input = $(`field-${key}`); if (input) wizardData[key] = input.type === 'number' ? Number(input.value) : input.value.trim(); }); }
   function collectCustomer() { saveWizardStep(); return { ...wizardData }; }
   function renderSummary(s, info, rocData) { latestSummary = s;
@@ -825,7 +870,7 @@ $('loadSampleCustomers')?.addEventListener('click', () => { if ($('prioritizeInp
 $('copyPriorityBatch')?.addEventListener('click', () => { if (!loadedPriorityCustomers.length) { renderCapacityBatchState('Load a CSV on Customer Prioritization first, or use the sample batch.'); return; } selectCapacityBatch(loadedPriorityCustomers, 'Loaded CSV batch'); });
 $('loadSampleCapacityBatch')?.addEventListener('click', () => selectCapacityBatch(sampleCustomers, 'Sample batch'));
 $('capacityInput')?.addEventListener('input', event => { if ($('capacityValue')) $('capacityValue').textContent = `${event.target.value}%`; });
-$('predictionForm')?.addEventListener('input', () => { loadedPredictionCustomerId = null; resetPredictionResult(); });
+$('predictionForm')?.addEventListener('input', event => { const target = event.target; if (target && target.name) { const err = validatePredictionField(target.name, target.value); target.classList.toggle('input-invalid', Boolean(err)); if (!err) setWizardValidationError(''); } loadedPredictionCustomerId = null; resetPredictionResult(); });
 $('predictionCampaign')?.addEventListener('change', () => { resetPredictionResult(); });
     $('customerImportButton')?.addEventListener('click', handleCustomerImport);
     $('createUserForm')?.addEventListener('submit', handleCreateUser);
