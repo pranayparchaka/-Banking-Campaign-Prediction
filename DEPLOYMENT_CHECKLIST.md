@@ -125,7 +125,12 @@ Configure database, JWT, CORS, and private storage variables manually in the Ren
 
 ## Current release assessment
 
-- Existing verified automated result: **41 passed**.
-- Local implementation includes authentication, RBAC, database workflows, calibrated prediction, prioritization, capacity analysis, CORS allowlisting, and provider-neutral model storage.
-- **Not production-ready until pending environment, database, private-storage, secret, and live-Render checks are completed.**
+- Source implementation includes authentication, RBAC, database workflows,
+  calibrated prediction, SHAP explanation support, CSV/in-memory prioritization,
+  capacity analysis, CORS allowlisting, and provider-neutral model storage.
+- Historical test counts from earlier development sessions must not be treated as
+  a current release gate; run the complete suite on the release candidate before
+  publication.
+- **Not production-ready until pending environment, database, private-storage,
+  secret, backup, and live-Render checks are completed.**
 - No public URL or successful production deployment is claimed here.

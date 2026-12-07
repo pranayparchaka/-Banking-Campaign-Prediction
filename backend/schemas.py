@@ -8,7 +8,7 @@ from typing import List, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
-CampaignStatus = Literal["planned", "active", "paused", "completed", "cancelled"]
+CampaignStatus = Literal["planned", "active", "completed", "cancelled"]
 
 
 class CustomerAttributes(BaseModel):
@@ -339,6 +339,16 @@ class UserListResponse(BaseModel):
     items: List[UserResponse]
 
 
+class StaffDirectoryItem(BaseModel):
+    user_id: int
+    full_name: str
+
+
+class StaffDirectoryResponse(BaseModel):
+    total: int
+    items: List[StaffDirectoryItem]
+
+
 class UserStatusUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -354,6 +364,26 @@ class CustomerPredictionResponse(BaseModel):
     probability_note: str
 
 
+class ExplanationContribution(BaseModel):
+    feature: str
+    value: str | int | float
+    contribution: float
+    contribution_percentage_points: float
+    direction: Literal["positive", "negative"]
+
+
+class ExplanationResponse(BaseModel):
+    status: Literal["available", "unavailable"]
+    message: str
+    customer_id: str
+    calibrated_probability: float | None = None
+    baseline_probability: float | None = None
+    reconstruction_error: float | None = None
+    contributions: List[ExplanationContribution] = Field(default_factory=list)
+    positive_contributions: List[ExplanationContribution] = Field(default_factory=list)
+    negative_contributions: List[ExplanationContribution] = Field(default_factory=list)
+
+
 class PrioritizationCustomer(CustomerPredictionRequest):
     pass
 
@@ -366,9 +396,12 @@ class PrioritizedCustomerResponse(BaseModel):
     priority_category: str
 
 
+MAX_BATCH_CUSTOMERS = 45211
+
+
 class PrioritizationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    customers: List[PrioritizationCustomer] = Field(..., min_length=1, max_length=10000)
+    customers: List[PrioritizationCustomer] = Field(..., min_length=1, max_length=MAX_BATCH_CUSTOMERS)
 
 
 class PrioritizationResponse(BaseModel):
@@ -379,7 +412,7 @@ class PrioritizationResponse(BaseModel):
 
 class CapacityAnalysisRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    customers: List[PrioritizationCustomer] = Field(..., min_length=1, max_length=10000)
+    customers: List[PrioritizationCustomer] = Field(..., min_length=1, max_length=MAX_BATCH_CUSTOMERS)
     capacity_percentage: float = Field(..., ge=1, le=100)
 
 
@@ -392,6 +425,7 @@ class CapacityAnalysisResponse(BaseModel):
     expected_responders_estimate: float
     customers: List[PrioritizedCustomerResponse]
     probability_note: str
+    ranked_customers: List[PrioritizedCustomerResponse] = Field(default_factory=list)
 
 class PredictionHistoryItem(BaseModel):
     """One saved prediction with its customer information."""

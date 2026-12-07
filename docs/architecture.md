@@ -1,127 +1,185 @@
-# System Architecture
+# BankingAI System Architecture
 
-This document describes the implemented Banking Campaign Response Prediction
-and Contact Prioritization system. It reflects the current source code,
-artifacts, API routes, and dashboard behavior.
+This document describes the current source implementation. Production
+connectivity, deployment configuration, and browser behavior still require
+environment-specific verification.
 
 ## Component architecture
 
 ```mermaid
 flowchart TD
-    U[User] --> FE[Frontend Dashboard]
-    FE -->|Fetch API requests| API[REST API]
-    API --> FA[FastAPI Application]
-    FA --> R[Routes]
-    FA --> MS[ML Service]
-    FA --> DS[Data Service]
-
-    MS --> CM[calibrated_best_model.joblib]
-    CM --> GB[Underlying Tuned Gradient Boosting Pipeline]
-    GB --> PP[Preprocessing Pipeline]
-    PP --> FS[Pre-call feature transformation]
-    CM --> SC[Sigmoid Probability Calibration]
-
-    DS --> ST[Read-only dataset and saved evaluation reports]
-
-    R --> OUT[API Results]
-    MS --> OUT
-    DS --> OUT
-
-    OUT --> P[Response Prediction]
-    OUT --> RS[Raw Ranking Score]
-    OUT --> PR[Customer Prioritization]
-    OUT --> CA[Capacity Analysis]
+    U[User] --> FE[HTML CSS JavaScript dashboard]
+    FE -->|JWT bearer API requests| API[FastAPI /api router]
+    API --> AUTH[Argon2 authentication and database-backed RBAC]
+    API --> DB[SQLAlchemy and MySQL]
+    API --> ML[BankingModelService]
+    API --> EX[ExplanationService]
+    API --> DS[ProjectDataService]
+    ML --> MODEL[Calibrated Gradient Boosting artifact]
+    MODEL --> PRE[Pre-call preprocessing]
+    MODEL --> CAL[Sigmoid calibration]
+    EX --> BG[shap_background.json]
+    DS --> REPORTS[Aggregate JSON reports]
 ```
 
-## Implemented components
+## Frontend
 
-### Frontend dashboard
+The dashboard is implemented in:
 
-The frontend is implemented with:
+- `frontend/index.html`: landing page, login interface, dashboard sections,
+  forms, result containers, and navigation.
+- `frontend/js/api.js`: API base URL selection, JWT-in-memory handling, request
+  wrappers, error handling, and endpoint payload construction.
+- `frontend/js/app.js`: authentication state, role-aware navigation, customer
+  lookup, prediction, explanations, CSV parsing, prioritization, capacity
+  analysis, assignments, contacts, and rendering.
+- `frontend/js/charts.js`: dashboard and model/capacity visualizations.
+- `frontend/css/styles.css`: dark navy/blue theme, cards, tables, forms,
+  responsive layout, modal behavior, and collapsible explanation styling.
 
-- `frontend/index.html`
-- `frontend/css/styles.css`
-- `frontend/js/api.js`
-- `frontend/js/app.js`
-- `frontend/js/charts.js`
-- Chart.js loaded through a CDN
+When hosted on `localhost:5500` or `127.0.0.1:5500`, `api.js` uses
+`http://127.0.0.1:8001/api`. When the frontend is served by FastAPI on the same
+origin, it uses `${location.origin}/api`. Other hosted environments use the
+configured/deployed API behavior in `api.js`. Bearer tokens remain in JavaScript
+memory and are not persisted in browser storage.
 
-The dashboard provides overview statistics, single-customer prediction,
-batch prioritization, and capacity analysis. The API base URL is configurable
-and defaults to `http://127.0.0.1:8000/api`.
+## FastAPI application
 
-### FastAPI application
+`backend/main.py` creates the FastAPI application, configures explicit CORS
+origins, initializes the model/data/explanation services during lifespan, mounts
+the `/api` router, and serves the frontend for same-origin deployment.
 
-The application is implemented in `backend/main.py`. It:
+`backend/routes.py` contains the API routes. Pydantic request/response contracts
+are in `backend/schemas.py`. Protected routes obtain the current user through
+`get_current_user()` or `require_roles()`; authorization is enforced on the
+backend rather than by frontend visibility.
 
-- Creates the FastAPI application
-- Loads `BankingModelService` and `ProjectDataService` during application startup
-- Enables CORS for the future dashboard
-- Registers the `/api` routes
-- Provides structured Pydantic validation errors
+## Authentication and RBAC
 
-### API routes
+`backend/auth.py` provides Argon2 password hashing and HS256 JWT creation and
+validation. Tokens require identity and time claims, expire, and require a
+strong configured secret. `backend/auth_dependencies.py` loads the current user
+from MySQL on each protected request and rejects inactive or deleted users.
 
-The implemented routes are:
+Roles:
 
-| Route | Function |
-|---|---|
-| `GET /api/health` | Application and model status |
-| `GET /api/summary` | Dataset and evaluation summary |
-| `GET /api/model-info` | Features, metrics, and calibration metadata |
-| `POST /api/predict` | Prediction for one future customer |
-| `POST /api/prioritize` | Ranking for a future customer batch |
-| `POST /api/capacity-analysis` | Top-K selection for a capacity percentage |
+- **Admin:** full authorized customer, campaign, assignment, contact, prediction,
+  and user-management access. User status controls protect the final active
+  admin and prevent self-deactivation.
+- **Campaign Manager:** owns and manages campaigns, sees associated customers,
+  assigns eligible active staff, and runs scoped prediction, prioritization,
+  capacity, contact, and import workflows.
+- **Staff:** sees only assigned customer-campaign pairs, can view permitted
+  details/history and log contacts, and cannot use batch prioritization or
+  capacity analysis.
 
-### Data service
+## Database and persistence
 
-`backend/data_service.py` reads the original dataset and saved reports to
-provide summary and model-information responses. It does not modify the
-dataset and does not expose historical outcomes in future-customer prediction
-responses.
+`backend/database.py` provides the application engine/session dependency and a
+separate explicitly validated test-database configuration. `backend/models.py`
+defines:
 
-### ML service
+- `users`
+- `customers`
+- `campaigns`
+- `campaign_customers`
+- `predictions`
+- `contact_logs`
 
-`backend/ml_service.py` loads the calibrated model once. It explicitly keeps
-two outputs separate:
+Campaign/customer pairs are unique. `campaign_customers.assigned_to_user_id`
+supports nullable staff allocation and references `users.user_id`. Foreign keys,
+status validation, transaction handling, and route-level historical protections
+preserve relationships and prevent unsafe deletion. Contact and prediction
+queries are scoped before pagination or aggregation.
 
-1. The raw positive-class score from the underlying Gradient Boosting pipeline.
-2. The sigmoid-calibrated positive-class probability from the calibration wrapper.
+## API surface
 
-The raw score is used for customer ordering. The calibrated probability is used
-for response probability, priority category, and expected responder estimates.
+Public aggregate/authentication routes include:
 
-## Model artifact structure
+- `POST /api/auth/login`
+- `GET /api/health`
+- `GET /api/summary`
+- `GET /api/model-info`
+- `GET /api/roc-curve`
 
-```mermaid
-flowchart LR
-    A[calibrated_best_model.joblib] --> B[ProbabilityCalibratedModel]
-    B --> C[base_model]
-    C --> D[ColumnTransformer]
-    D --> E[Numeric pipeline<br/>median imputation + scaling]
-    D --> F[Categorical pipeline<br/>most-frequent imputation + one-hot encoding]
-    C --> G[Tuned Gradient Boosting]
-    B --> H[LogisticRegression sigmoid calibrator]
-    C --> I[Raw ranking score]
-    H --> J[Calibrated response probability]
-```
+Protected API groups include:
 
-The pre-call feature contract excludes `duration` and `y`. Future customers do
-not have historical actual outcomes available, so API responses do not return
-`actual_y` or any equivalent historical label.
+- `GET /api/auth/me`
+- Admin user management: `/api/users` and `/api/users/{user_id}/status`
+- Customer CRUD and `POST /api/customers/import`
+- Campaign CRUD
+- Campaign assignment creation, update, deletion, and scoped retrieval
+- Contact creation, history, summaries, customer history, and campaign history
+- `POST /api/predict`
+- `POST /api/predict/explanation`
+- `GET /api/customers/{customer_id}/explanation`
+- `GET /api/predictions`
+- `POST /api/prioritize`
+- `POST /api/prioritize/in-memory`
+- `POST /api/capacity-analysis`
+- `POST /api/capacity-analysis/in-memory`
 
-## Result semantics
+The in-memory endpoints are for CSV/future-customer batches. They validate role
+and campaign scope, run inference without customer lookups or inserts, and do
+not create predictions, assignments, or contact logs.
 
-```text
-Raw ranking score
-    -> sort customers from highest to lowest
-    -> priority rank
+## Machine-learning service
 
-Raw ranking score
-    -> sigmoid calibration
-    -> calibrated response probability
-    -> expected responders = sum of calibrated probabilities
-```
+`backend/ml_service.py` loads the calibrated model once during application
+startup. `src/preprocessing.py` defines the pre-call feature contract:
 
-Expected responders are statistical estimates, not guaranteed subscriptions.
+`age`, `job`, `marital`, `education`, `default`, `balance`, `housing`, `loan`,
+`contact`, `day`, `month`, `campaign`, `pdays`, `previous`, and `poutcome`.
 
+Historical target `y` and post-call `duration` are excluded. Customer IDs are
+metadata only and are never model features. The underlying tuned Gradient
+Boosting pipeline produces a raw positive-class score for ranking. The calibrated
+wrapper applies sigmoid/Platt scaling to produce the response probability used
+for expected responders and priority classification.
+
+Prioritization sorts deterministically by calibrated probability, raw score, and
+customer ID according to the current service implementation. Capacity analysis
+selects the top K from the ranked list using
+`floor(N × capacity_percentage / 100)`, with 100% selecting all available rows.
+Selected and remaining ranked customers are returned for frontend pagination.
+
+## CSV import and in-memory CSV scoring
+
+The database import route `POST /api/customers/import` validates uploaded CSV
+rows and transactionally inserts valid customers and optional campaign
+assignments for authorized Admin/Manager users. Staff are denied.
+
+The frontend CSV prioritization path is separate. It supports comma-separated
+project files, semicolon-delimited UCI-style files, UTF-8 BOMs, deterministic
+generated IDs, quoted fields, and row-level validation. It excludes `duration`
+and `y`, then sends the validated rows to the in-memory prioritization or
+capacity endpoint without inserting them into MySQL.
+
+## Explainability
+
+`backend/explanation_service.py` provides customer-specific SHAP explanations
+for the calibrated response probability. It loads and validates
+`models/shap_background.json`, which contains compact aggregate background
+prototypes rather than customer-level records. The service preserves feature
+order, excludes `duration`, `y`, and customer IDs, groups transformed SHAP values
+back to original features, and checks probability reconstruction error.
+
+The frontend also displays verified global feature importance in Model
+Intelligence. Global importance is not presented as a customer-specific causal
+explanation. If individual SHAP generation is unavailable, the API and frontend
+report that state explicitly instead of fabricating contributions.
+
+## Runtime data services and artifacts
+
+`backend/data_service.py` does not require `bank-full.csv` for dashboard summary
+or ROC generation. Summary totals are verified aggregate constants and model
+metadata/ROC values are loaded from aggregate JSON reports:
+
+- `reports/phase2_model_results.json`
+- `reports/phase3_5_calibration_results.json`
+- `reports/phase3_5_roc_curve.json`
+
+The trained model and metadata are loaded through `backend/model_storage.py`.
+Local mode uses project model files; S3-compatible mode can download private
+versioned artifacts to a private runtime directory and validates SHA-256 hashes
+before deserialization. Real provider configuration remains deployment work.

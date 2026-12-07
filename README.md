@@ -24,6 +24,8 @@ The project excludes `duration` from pre-call features because call duration is 
 7. Estimate expected responders for a selected Top-K queue.
 8. Persist customers, campaigns, assignments, predictions, and contact history through MySQL.
 9. Provide authenticated, role-aware workflows for administrators, campaign managers, and staff.
+10. Provide customer-specific SHAP explanations when the loaded model and explanation artifact support them.
+11. Import and score CSV customer batches in memory without automatically inserting them into MySQL.
 
 ## Technology stack
 
@@ -85,6 +87,10 @@ The preprocessing pipeline validates the input, separates the target, excludes l
 
 The selected model is Tuned Gradient Boosting. Its saved calibrated artifact is loaded by `backend/ml_service.py`; requests do not retrain the model.
 
+### Explainability
+
+`backend/explanation_service.py` provides customer-specific SHAP explanations for the calibrated response probability. It uses the compact `models/shap_background.json` artifact, validates the feature schema, excludes `duration` and `y`, and reports an explicit unavailable state if a safe explanation cannot be generated. The frontend distinguishes global feature importance from individual SHAP contributions; SHAP values describe model contribution relative to a background baseline and are not causal effects.
+
 ### Verified outer-test metrics
 
 The selected model's untouched outer-test metrics are recorded in `reports/phase2_model_results.json`:
@@ -127,6 +133,8 @@ selected_count = floor(N × capacity_percentage / 100)
 
 with 100% explicitly selecting all available customers. The response sums calibrated probabilities to produce `expected_responders_estimate`. Historical actual outcomes are not returned for future customer inputs.
 
+CSV customer batches can be loaded by the frontend and sent to `POST /api/prioritize/in-memory` and `POST /api/capacity-analysis/in-memory`. The parser supports comma-separated project files and semicolon-delimited UCI `bank-full.csv` files, handles a UTF-8 BOM, generates deterministic IDs when needed, and excludes `duration` and `y` from inference. These requests do not insert uploaded rows into MySQL.
+
 ## Database design
 
 The SQLAlchemy models in `backend/models.py` represent six tables:
@@ -139,6 +147,8 @@ The SQLAlchemy models in `backend/models.py` represent six tables:
 - `contact_logs`: append-only contact history with optional campaign and user references.
 
 The campaign/customer pair has a uniqueness constraint. Foreign keys protect relationships, and route logic protects historical predictions and contacts from unsafe deletion.
+
+Campaign assignments may optionally contain `assigned_to_user_id` for staff allocation. Contact and prediction history is filtered by role and campaign/customer scope before pagination or aggregation.
 
 ## Authentication and roles
 
@@ -201,9 +211,15 @@ Customer and campaign business endpoints require authentication. Managers are sc
 | GET | `/api/customers/{customer_id}/contacts` | Customer-scoped authorized history |
 | GET | `/api/campaigns/{campaign_id}/contacts` | Campaign-scoped authorized history |
 | POST | `/api/predict` | Authenticated single-customer prediction |
+| POST | `/api/predict/explanation` | Authenticated customer-specific SHAP explanation |
+| GET | `/api/customers/{customer_id}/explanation` | Authorized customer-specific SHAP explanation |
 | POST | `/api/prioritize` | Admin/manager batch prioritization with campaign scope rules |
+| POST | `/api/prioritize/in-memory` | Admin/manager prioritization of non-persisted CSV customers |
 | POST | `/api/capacity-analysis` | Admin/manager capacity analysis with campaign scope rules |
+| POST | `/api/capacity-analysis/in-memory` | Admin/manager capacity analysis of non-persisted CSV customers |
 | GET | `/api/predictions` | Authorized prediction history with pagination/filtering |
+
+Customer ingestion is available through `POST /api/customers/import` for authenticated Admin and Campaign Manager users. The import validates CSV structure and rows and can create database customers and campaign assignments transactionally. CSV prioritization is separate: the in-memory endpoints score uploaded rows without inserting them.
 
 Prediction inputs use `customer_id`, `age`, `job`, `marital`, `education`, `default`, `balance`, `housing`, `loan`, `contact`, `day`, `month`, `campaign`, `pdays`, `previous`, and `poutcome`. `duration` and `y` are rejected.
 
@@ -223,9 +239,7 @@ Create a local `.env` from `.env.example`. Never commit `.env` or real credentia
 
 ## Local execution
 
-For the isolated local demonstration, run the backend from the project root with the
-test database selected explicitly. This prevents the local `.env` database setting
-from being used accidentally:
+For local demonstration, run the backend from the project root with an explicitly selected database. Use a dedicated isolated database for database-backed testing; do not point destructive tests at a production database:
 
 ```powershell
 $env:DB_NAME="bankingai_test_db"
@@ -244,7 +258,7 @@ The standalone frontend at port `5500` is configured to call the local backend a
 the FastAPI URL directly; still set `DB_NAME` explicitly when using the isolated
 test database.
 
-For isolated database testing, configure `TEST_DATABASE_URL` or the approved process-level database override so tests cannot fall back to a production database. Do not use `bankingai_db` for destructive or integration testing.
+For isolated database testing, configure `TEST_DATABASE_URL` using the project's test-database isolation rules. The test URL is validated independently and must never fall back to `DB_NAME`.
 
 ## Configuration
 
@@ -270,7 +284,7 @@ node --check .\frontend\js\charts.js
 python -m compileall -q backend tests
 ```
 
-The existing verified suite result is **41 passed**. It covers API behavior, separate raw/calibrated scores, ranking and capacity validation, frontend payload/workflow checks, model storage, CORS, and RBAC-related behavior. This does not prove live Render deployment or complete mobile/tablet browser coverage.
+The existing verified suite result is **116 passed**. It covers API behavior, separate raw/calibrated scores, ranking and capacity validation, frontend payload/workflow checks, model storage, CORS, and RBAC-related behavior. This does not prove live Render deployment or complete mobile/tablet browser coverage.
 
 ## Limitations
 

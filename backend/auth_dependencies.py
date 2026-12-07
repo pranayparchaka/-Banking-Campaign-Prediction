@@ -18,6 +18,7 @@ def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ) -> User:
+    """Validate the Bearer JWT and return the active database user record."""
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -38,6 +39,7 @@ def get_current_user(
 
 
 def require_roles(*allowed_roles: str):
+    """Enforce database-backed RBAC by checking the current user's role."""
     def dependency(current_user: User = Depends(get_current_user)) -> User:
         if current_user.role not in allowed_roles:
             raise HTTPException(

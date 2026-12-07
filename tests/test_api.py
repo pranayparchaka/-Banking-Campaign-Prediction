@@ -152,6 +152,8 @@ def test_capacity_analysis_and_validation():
     body = capacity_analysis(payload, RequestStub(), FakeSession(), SimpleNamespace(user_id=1, role="admin"))
     assert body["customers_selected"] == 5
     assert body["capacity_percentage"] == 50
+    assert len(body["ranked_customers"]) == 10
+    assert body["customers"] == body["ranked_customers"][:5]
     assert "actual_y" not in body
 
     with pytest.raises(ValidationError):
@@ -166,4 +168,6 @@ def test_openapi_documents_required_paths():
     assert "/api/predict" in paths
     assert "/api/prioritize" in paths
     assert "/api/capacity-analysis" in paths
+    assert "/api/predict/explanation" in paths
+    assert "/api/customers/{customer_id}/explanation" in paths
 

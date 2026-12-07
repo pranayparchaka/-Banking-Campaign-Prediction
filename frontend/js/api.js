@@ -121,8 +121,15 @@
     modelInfo: () => request("/model-info", {}, false),
     rocCurve: () => request("/roc-curve", {}, false),
     campaigns: () => request("/campaigns"),
+    assignmentStaff: () => request("/assignment-staff"),
+    users: (skip = 0, limit = 200) => request(`/users?skip=${encodeURIComponent(skip)}&limit=${encodeURIComponent(limit)}`),
+    createUser: (user) => request("/users", { method: "POST", body: JSON.stringify(user) }),
+    updateUserStatus: (userId, isActive) => request(`/users/${encodeURIComponent(userId)}/status`, { method: "PATCH", body: JSON.stringify({ is_active: Boolean(isActive) }) }),
+    createCampaignAssignment: (assignment) => request("/campaign-assignments", { method: "POST", body: JSON.stringify(assignment) }),
+    updateCampaignAssignment: (assignmentId, assignment) => request(`/campaign-assignments/${encodeURIComponent(assignmentId)}`, { method: "PATCH", body: JSON.stringify(assignment) }),
     campaignCustomers: (campaignId) => request(`/campaigns/${encodeURIComponent(campaignId)}/customers`),
     customer: (customerId) => request(`/customers/${encodeURIComponent(customerId)}`),
+    customerExplanation: (customerId, campaignId) => request(`/customers/${encodeURIComponent(customerId)}/explanation${campaignId ? `?campaign_id=${encodeURIComponent(campaignId)}` : ""}`),
     customerContacts: (customerId) => request(`/customers/${encodeURIComponent(customerId)}/contacts`),
     createContact: (contact) => request("/contacts", { method: "POST", body: JSON.stringify(contact) }),
     importCustomers: (file, campaignId) => {
@@ -137,8 +144,11 @@
     isAuthenticated: () => Boolean(accessToken && currentUser),
     onAuthChange: (listener) => { authListeners.add(listener); return () => authListeners.delete(listener); },
     predict: (customer) => request("/predict", { method: "POST", body: JSON.stringify(customer) }),
+    predictExplanation: (customer) => request("/predict/explanation", { method: "POST", body: JSON.stringify(customer) }),
     prioritize: (customers) => request("/prioritize", { method: "POST", body: JSON.stringify({ customers }) }),
+    prioritizeInMemory: (customers) => request("/prioritize/in-memory", { method: "POST", body: JSON.stringify({ customers }) }),
     capacityAnalysis: (customers, capacityPercentage) => request("/capacity-analysis", { method: "POST", body: JSON.stringify({ customers, capacity_percentage: Number(capacityPercentage) }) }),
+    capacityAnalysisInMemory: (customers, capacityPercentage) => request("/capacity-analysis/in-memory", { method: "POST", body: JSON.stringify({ customers, capacity_percentage: Number(capacityPercentage) }) }),
   };
 })();
 

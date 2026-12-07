@@ -13,3 +13,4 @@ python-dotenv==1.2.4
 PyJWT==2.10.1
 pwdlib[argon2]==0.2.1
 boto3==1.42.35
+shap==0.54.1

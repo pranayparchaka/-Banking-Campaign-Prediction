@@ -36,6 +36,7 @@ from .schemas import (
     CustomerListResponse,
     CustomerPredictionRequest,
     CustomerPredictionResponse,
+    ExplanationResponse,
     CustomerResponse,
     CustomerUpdate,
     LoginRequest,
@@ -45,6 +46,7 @@ from .schemas import (
     PrioritizationRequest,
     PrioritizationResponse,
     UserCreate,
+    StaffDirectoryResponse,
     UserListResponse,
     UserResponse,
     UserStatusUpdate,
@@ -69,12 +71,29 @@ CUSTOMER_IMPORT_COLUMNS = (
     "previous",
     "poutcome",
 )
+UCI_BANK_MARKETING_COLUMNS = (
+    "age", "job", "marital", "education", "default", "balance", "housing",
+    "loan", "contact", "day", "month", "duration", "campaign", "pdays",
+    "previous", "poutcome", "y",
+)
 MAX_CUSTOMER_IMPORT_BYTES = 10 * 1024 * 1024
-MAX_CUSTOMER_IMPORT_ROWS = 10_000
+MAX_CUSTOMER_IMPORT_ROWS = 45_211
 
 
 def services(request: Request):
     return request.app.state.model_service, request.app.state.data_service
+
+
+def explanation_service(request: Request):
+    service = getattr(request.app.state, "explanation_service", None)
+    if service is None:
+        from .explanation_service import ExplanationService
+        from pathlib import Path
+
+        project_root = Path(__file__).resolve().parents[1]
+        service = ExplanationService(project_root, request.app.state.model_service)
+        request.app.state.explanation_service = service
+    return service
 
 
 def _user_response(user: User) -> UserResponse:
@@ -183,6 +202,26 @@ def list_users(
         "skip": skip,
         "limit": limit,
         "items": [_user_response(user) for user in users],
+    }
+
+
+@router.get("/assignment-staff", response_model=StaffDirectoryResponse)
+def list_assignment_staff(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles("admin", "campaign_manager")),
+):
+    staff = (
+        db.query(User)
+        .filter(User.role == "staff", User.is_active.is_(True))
+        .order_by(User.full_name, User.user_id)
+        .all()
+    )
+    return {
+        "total": len(staff),
+        "items": [
+            {"user_id": user.user_id, "full_name": user.full_name}
+            for user in staff
+        ],
     }
 
 
@@ -465,13 +504,33 @@ def _contact_campaign_visible(
     current_user: User,
     db: Session,
 ) -> bool:
-    if current_user.role == "admin":
-        return True
     campaign = (
         db.query(Campaign)
         .filter(Campaign.campaign_id == campaign_id)
         .first()
     )
+
+    if campaign is None:
+        return False
+
+    if current_user.role == "admin":
+        return True
+
+    if current_user.role == "campaign_manager":
+        return campaign.created_by == current_user.user_id
+
+    if current_user.role == "staff":
+        return (
+            db.query(CampaignCustomer)
+            .filter(
+                CampaignCustomer.campaign_id == campaign_id,
+                CampaignCustomer.assigned_to_user_id == current_user.user_id,
+            )
+            .first()
+            is not None
+        )
+
+    return False
 
 
 def _apply_prediction_scope(query, current_user: User):
@@ -520,6 +579,65 @@ def _prediction_customer_input(
         previous=customer.previous,
         poutcome=customer.poutcome,
     )
+
+
+def _authorized_prediction_customer(
+    customer_id: str,
+    campaign_id: int | None,
+    current_user: User,
+    db: Session,
+) -> Customer:
+    customer = (
+        _visible_customer_query(db, current_user)
+        .filter(Customer.customer_id == customer_id)
+        .first()
+    )
+    if customer is None:
+        raise HTTPException(status_code=404, detail="Customer not found.")
+    if current_user.role == "admin":
+        if campaign_id is not None:
+            campaign = (
+                db.query(Campaign)
+                .filter(Campaign.campaign_id == campaign_id)
+                .first()
+            )
+            if campaign is None:
+                raise HTTPException(status_code=404, detail="Campaign not found.")
+            assignment = (
+                db.query(CampaignCustomer)
+                .filter(
+                    CampaignCustomer.campaign_id == campaign_id,
+                    CampaignCustomer.customer_pk == customer.customer_pk,
+                )
+                .first()
+            )
+            if assignment is None:
+                raise HTTPException(status_code=409, detail="Customer is not assigned to the supplied campaign.")
+        return customer
+    if campaign_id is None:
+        raise HTTPException(status_code=422, detail="campaign_id is required for this role.")
+    campaign = (
+        db.query(Campaign)
+        .filter(Campaign.campaign_id == campaign_id)
+        .first()
+    )
+    if campaign is None:
+        raise HTTPException(status_code=404, detail="Campaign not found.")
+    assignment = (
+        db.query(CampaignCustomer)
+        .filter(
+            CampaignCustomer.campaign_id == campaign_id,
+            CampaignCustomer.customer_pk == customer.customer_pk,
+        )
+        .first()
+    )
+    if assignment is None:
+        raise HTTPException(status_code=409, detail="Customer is not assigned to the supplied campaign.")
+    if current_user.role == "campaign_manager" and campaign.created_by != current_user.user_id:
+        raise HTTPException(status_code=403, detail="Campaign manager is not authorized for this campaign.")
+    if current_user.role == "staff" and assignment.assigned_to_user_id != current_user.user_id:
+        raise HTTPException(status_code=403, detail="Staff user is not assigned to this customer and campaign.")
+    return customer
 
 
 def _validate_batch_scope(
@@ -1434,6 +1552,15 @@ def _csv_error(row: int, field: str | None, message: str) -> dict:
     return {"row": row, "field": field, "message": message}
 
 
+def _detect_csv_delimiter(text: str) -> str:
+    sample = "\n".join(line for line in text.splitlines() if line.strip())[:8192]
+    try:
+        return csv.Sniffer().sniff(sample, delimiters=",;").delimiter
+    except csv.Error:
+        first_line = next((line for line in text.splitlines() if line.strip()), "")
+        return ";" if first_line.count(";") > first_line.count(",") else ","
+
+
 def _parse_customer_csv(contents: bytes) -> tuple[list[tuple[int, CustomerCreate]], list[dict]]:
     """Parse and validate a customer CSV without touching the database."""
     try:
@@ -1442,7 +1569,7 @@ def _parse_customer_csv(contents: bytes) -> tuple[list[tuple[int, CustomerCreate
         return [], [_csv_error(1, None, "CSV must be UTF-8 encoded.")]
 
     try:
-        reader = csv.DictReader(io.StringIO(text, newline=""))
+        reader = csv.DictReader(io.StringIO(text, newline=""), delimiter=_detect_csv_delimiter(text))
         raw_headers = reader.fieldnames or []
     except csv.Error as exc:
         return [], [_csv_error(1, None, f"CSV header could not be read: {exc}")]
@@ -1456,9 +1583,16 @@ def _parse_customer_csv(contents: bytes) -> tuple[list[tuple[int, CustomerCreate
     if duplicate_headers:
         errors.append(_csv_error(1, None, f"Duplicate column headers: {', '.join(duplicate_headers)}."))
 
-    required = set(CUSTOMER_IMPORT_COLUMNS)
-    missing = sorted(required - set(headers))
-    unsupported = sorted(set(headers) - required)
+    header_set = set(headers)
+    is_uci = set(UCI_BANK_MARKETING_COLUMNS).issubset(header_set)
+    if is_uci:
+        required = set(UCI_BANK_MARKETING_COLUMNS)
+        allowed = required | {"customer_id"}
+    else:
+        required = set(CUSTOMER_IMPORT_COLUMNS)
+        allowed = required
+    missing = sorted(required - header_set)
+    unsupported = sorted(header_set - allowed)
     if missing:
         errors.append(_csv_error(1, None, f"Missing required columns: {', '.join(missing)}."))
     if unsupported:
@@ -1473,9 +1607,24 @@ def _parse_customer_csv(contents: bytes) -> tuple[list[tuple[int, CustomerCreate
         if row.get(None):
             errors.append(_csv_error(row_number, None, "Row contains more values than the header columns."))
             continue
-        values = {column: (row.get(column) or "").strip() for column in CUSTOMER_IMPORT_COLUMNS}
+        row_error_start = len(errors)
+        values = {column: (row.get(column) or "").strip() for column in headers}
         if not any(values.values()):
             errors.append(_csv_error(row_number, None, "Blank rows are not allowed."))
+            continue
+        if is_uci:
+            if not values.get("customer_id"):
+                values["customer_id"] = f"uci-{row_number - 1:06d}"
+            duration = values.get("duration", "")
+            target = values.get("y", "").lower()
+            if not duration.isdigit():
+                errors.append(_csv_error(row_number, "duration", "duration must be a non-negative integer."))
+            if target not in {"yes", "no"}:
+                errors.append(_csv_error(row_number, "y", "y must be either yes or no."))
+            values = {column: values.get(column, "") for column in CUSTOMER_IMPORT_COLUMNS}
+        else:
+            values = {column: values.get(column, "") for column in CUSTOMER_IMPORT_COLUMNS}
+        if len(errors) > row_error_start:
             continue
         try:
             customer = CustomerCreate(**values)
@@ -1720,6 +1869,22 @@ def get_customer(
     return _customer_response(customer)
 
 
+@router.get(
+    "/customers/{customer_id}/explanation",
+    response_model=ExplanationResponse,
+)
+def customer_explanation(
+    customer_id: str,
+    request: Request,
+    campaign_id: int | None = Query(default=None, ge=1),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    customer = _authorized_prediction_customer(customer_id, campaign_id, current_user, db)
+    payload = _prediction_customer_input(customer, campaign_id)
+    return explanation_service(request).explain(payload)
+
+
 @router.put("/customers/{customer_id}", response_model=CustomerResponse)
 def update_customer(
     customer_id: str,
@@ -1879,7 +2044,6 @@ def predict(
                 )
                 db.add(customer)
             db.flush()
-            model_input = payload
         else:
             if payload.campaign_id is None:
                 raise HTTPException(
@@ -1913,7 +2077,9 @@ def predict(
                     status_code=403,
                     detail="Staff user is not assigned to this customer and campaign.",
                 )
-            model_input = _prediction_customer_input(customer, payload.campaign_id)
+        # Authorization is checked against persisted records above, while
+        # inference uses the validated values submitted for this request.
+        model_input = payload
 
         result = model_service.predict(model_input)
 
@@ -1948,6 +2114,75 @@ def predict(
             detail="Prediction or database saving failed.",
         )
 
+
+@router.post("/predict/explanation", response_model=ExplanationResponse)
+def prediction_explanation(
+    payload: CustomerPredictionRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Explain the exact validated prediction payload without persisting a record."""
+    _authorized_prediction_customer(
+        payload.customer_id,
+        payload.campaign_id,
+        current_user,
+        db,
+    )
+    return explanation_service(request).explain(payload)
+
+def _validate_in_memory_batch_scope(
+    customers: list,
+    current_user: User,
+    db: Session,
+) -> None:
+    """Validate campaign scope without requiring CSV customers in MySQL."""
+    if current_user.role not in {"admin", "campaign_manager"}:
+        raise HTTPException(
+            status_code=403,
+            detail="This prioritization workflow is restricted to administrators and campaign managers.",
+        )
+    campaign_ids = {customer.campaign_id for customer in customers}
+    if None in campaign_ids:
+        raise HTTPException(
+            status_code=422,
+            detail="campaign_id is required for every in-memory customer.",
+        )
+
+    for campaign_id in campaign_ids:
+        campaign = (
+            db.query(Campaign)
+            .filter(Campaign.campaign_id == campaign_id)
+            .first()
+        )
+        if campaign is None:
+            raise HTTPException(status_code=404, detail="Campaign not found.")
+        if (
+            current_user.role == "campaign_manager"
+            and campaign.created_by != current_user.user_id
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Campaign manager is not authorized for this campaign.",
+            )
+
+
+@router.post("/prioritize/in-memory", response_model=PrioritizationResponse)
+def prioritize_in_memory(
+    payload: PrioritizationRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("admin", "campaign_manager")),
+):
+    _validate_in_memory_batch_scope(payload.customers, current_user, db)
+    model_service, _ = services(request)
+    return {
+        "ranking_method": "Descending raw ranking score from the underlying base Gradient Boosting pipeline",
+        "probability_method": "Sigmoid-calibrated probability from calibrated_best_model.joblib",
+        "customers": model_service.prioritize(payload.customers),
+    }
+
+
 @router.post("/prioritize", response_model=PrioritizationResponse)
 def prioritize(
     payload: PrioritizationRequest,
@@ -1972,6 +2207,19 @@ def capacity_analysis(
     current_user: User = Depends(require_roles("admin", "campaign_manager")),
 ):
     _validate_batch_scope(payload.customers, current_user, db)
+    model_service, _ = services(request)
+    return model_service.capacity_analysis(payload.customers, payload.capacity_percentage)
+
+
+@router.post("/capacity-analysis/in-memory", response_model=CapacityAnalysisResponse)
+def capacity_analysis_in_memory(
+    payload: CapacityAnalysisRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("admin", "campaign_manager")),
+):
+    """Analyze an uploaded batch without requiring customers in MySQL."""
+    _validate_in_memory_batch_scope(payload.customers, current_user, db)
     model_service, _ = services(request)
     return model_service.capacity_analysis(payload.customers, payload.capacity_percentage)
 

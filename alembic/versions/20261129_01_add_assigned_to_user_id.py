@@ -1,7 +1,7 @@
 """Add nullable staff assignment to campaign customers.
 
 Revision ID: 20261129_01
-Revises:
+Revises: 20261128_00_initial_schema
 Create Date: 2026-11-29
 """
 
@@ -11,7 +11,7 @@ from sqlalchemy.dialects import mysql
 
 
 revision = "20261129_01"
-down_revision = None
+down_revision = "20261128_00_initial_schema"
 branch_labels = None
 depends_on = None
 

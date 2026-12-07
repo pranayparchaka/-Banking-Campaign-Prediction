@@ -3,7 +3,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from sqlalchemy import create_engine
-from sqlalchemy.engine import URL
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 
@@ -32,6 +32,36 @@ DATABASE_URL = URL.create(
     port=DB_PORT,
     database=DB_NAME,
 )
+
+TEST_DATABASE_NAME = "bankingai_migration_test_db"
+
+
+def validate_test_database_url(test_database_url: str | None = None) -> URL:
+    """Validate the explicit isolated MySQL URL without connecting."""
+    raw_url = test_database_url if test_database_url is not None else os.getenv("TEST_DATABASE_URL")
+    if not raw_url or not raw_url.strip():
+        raise RuntimeError("TEST_DATABASE_URL is required for MySQL integration tests.")
+    try:
+        parsed = make_url(raw_url.strip())
+    except Exception as exc:
+        raise RuntimeError("TEST_DATABASE_URL is not a valid SQLAlchemy database URL.") from exc
+    if parsed.drivername != "mysql+pymysql":
+        raise RuntimeError("TEST_DATABASE_URL must use the mysql+pymysql driver.")
+    if parsed.database != TEST_DATABASE_NAME:
+        raise RuntimeError(
+            f"TEST_DATABASE_URL must target {TEST_DATABASE_NAME}; refusing any other database."
+        )
+    return parsed
+
+
+def create_test_engine():
+    """Create an engine only from a validated TEST_DATABASE_URL."""
+    return create_engine(validate_test_database_url(), pool_pre_ping=True)
+
+
+def create_test_sessionmaker():
+    """Create a session factory for explicitly configured integration tests."""
+    return sessionmaker(bind=create_test_engine(), autoflush=False, autocommit=False)
 
 engine = create_engine(
     DATABASE_URL,

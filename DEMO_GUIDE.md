@@ -1,6 +1,8 @@
 # BankingAI 10–15 Minute Demonstration Guide
 
-Use approved disposable or seeded accounts. Do not place real passwords, JWTs, database credentials, or private model files in the demonstration or this document.
+Use disposable or locally seeded accounts only. Replace the placeholders below
+with approved demonstration credentials; never place real passwords, JWTs,
+database credentials, or private model files in this document.
 
 ```text
 ADMIN_EMAIL / ADMIN_PASSWORD
@@ -10,100 +12,144 @@ STAFF_EMAIL / STAFF_PASSWORD
 
 ## Before the demonstration
 
-1. Start the backend: `python -m uvicorn backend.main:app --reload`.
-2. If using the standalone frontend, start: `python -m http.server 5500 --directory frontend`.
-3. Open the local dashboard or the FastAPI same-origin page.
-4. Confirm the API status indicator is online.
-5. Keep `/docs` available in a second tab for route inspection.
+1. Start the backend from the project root with the approved isolated database
+   selected explicitly.
+2. For standalone frontend testing, serve `frontend/` on port 5500. The local
+   frontend routes requests to `http://127.0.0.1:8001/api` when opened on
+   `localhost:5500` or `127.0.0.1:5500`.
+3. Open the dashboard and keep `/docs` available for API inspection.
+4. Confirm the API status indicator is online before using protected features.
 
-## 1. Landing page — 1 minute
+## 1. Public globe landing page and authenticated Home — 1 minute
 
-Observe the BankingAI landing page.
+Observe the unauthenticated BankingAI public landing page (`#globeLanding`), featuring the centered 3D Earth, `Home`, `Features`, `Model`, `About`, `Sign In`, `Explore Dashboard`, and `Watch Demo` controls. Click **Sign In** (or **Explore Dashboard** while logged out) to open the Sign In modal, and test close, Cancel, Escape, and outside-click if time permits.
 
-Expected: the pre-call prediction headline, bank artwork, navigation, dashboard buttons, and API-backed customer/response/model statistics appear.
+After signing in, clicking **Home** in the dashboard topbar opens the authenticated bank-building landing view (`#landing`) with the bank artwork, project objective, and public summary cards.
 
-Demonstrates the problem statement, project branding, frontend presentation, and API integration.
+Demonstrates the public presentation layer, protected entry flow, public aggregate endpoints, and login entry point.
 
-## 2. Admin login and dashboard — 1 minute
+## 2. Admin login and User Management — 1 minute
 
-Click **Sign in**, enter `ADMIN_EMAIL` and `ADMIN_PASSWORD`, then click **Sign in**.
+Click **Sign In**, enter the approved Admin credentials, and submit.
 
-Expected: the authenticated dashboard opens, the admin role is visible, admin navigation is available, and overview cards load aggregate statistics.
+Expected: the dashboard opens, the authenticated role is visible, overview cards load, and Admin navigation is available. Open **User Management** (`#adminUsers`) in the sidebar to inspect the accounts table, search filter, **Create User** form, and **Activate/Deactivate** controls (use disposable test accounts only; self-deactivation and final-admin deactivation are blocked).
 
-Demonstrates JWT login, active-user validation, role-aware navigation, and dashboard integration.
+Demonstrates JWT authentication, active-user validation, role-aware navigation, and administrative user management.
 
 ## 3. Campaign management — 1 minute
 
-Open the campaign workflow or use Swagger at `/docs`. Create or inspect a safe demonstration campaign with valid dates.
+Open the campaign workflow or use Swagger. Create or inspect a safe campaign
+using a valid date range and one of these supported statuses:
 
-Expected: allowed statuses are `planned`, `active`, `paused`, `completed`, and `cancelled`; an end date earlier than the start date is rejected; the creator is preserved.
+- `planned`
+- `active`
+- `completed`
+- `cancelled`
 
-Demonstrates database CRUD, validation, ownership metadata, and campaign management.
+Expected: invalid date ranges are rejected and campaign ownership is preserved.
+The status `paused` is not supported by the current validation contract.
 
-## 4. Customer prediction — 2 minutes
+## 4. AI Prediction — 2 minutes
 
 1. Open **AI Prediction**.
-2. Use the sample values or enter a valid pre-call profile.
-3. Complete Customer Details, Contact History, and Campaign Details.
-4. Click **Run Prediction**.
+2. Search or load an authorized customer where applicable.
+3. Confirm the customer fields populate the form.
+4. Select a campaign when the role requires one.
+5. Click **Predict Customer Response**.
 
-Expected: predicted class, calibrated response probability, raw ranking score, priority category, and a non-guarantee disclaimer appear. `duration` is not requested because it is only known after a call.
+Expected: the result shows predicted class, calibrated response probability,
+raw ranking score, priority category, and the probability disclaimer. `duration`
+and `y` are not prediction inputs.
 
-Demonstrates model inference, calibration, leakage avoidance, and score/probability separation.
+Expand **View explanation** to show the compact, collapsible customer-specific
+SHAP explanation. It should show baseline, reconstruction information, and
+positive/negative contributions when available. If a safe explanation cannot be
+generated, the UI must say that it is unavailable rather than inventing values.
 
-## 5. Customer prioritization — 2 minutes
+## 5. Customer prioritization with CSV — 2 minutes
 
 1. Open **Customer Prioritization**.
-2. For a manager, select an owned campaign. For an admin, select or leave campaign scope as permitted.
-3. Click **Use sample batch** or enter a supported customer JSON batch.
-4. Choose Top-N and click **Prioritize customers**.
-5. Search using **Search Customer ID**.
+2. For a Manager, select an owned campaign. Admin may use the permitted scope.
+3. Choose a supported `.csv` file.
+4. Confirm the filename appears and click **Load CSV**.
+5. Review validation messages and the loaded customer count.
+6. Click **Prioritize Customers**.
+7. Use the search/filter controls and export the current queue if required.
 
-Expected: rows are sorted by raw ranking score, calibrated probability is shown separately, priority rank/category are visible, and search filters Customer ID. Manager ownership/membership rules are enforced by the backend. Staff do not receive this batch operation.
+Expected: the CSV is parsed in memory, not inserted into MySQL. Comma-separated
+files and semicolon-delimited UCI-style files are supported; a UTF-8 BOM is
+handled; `duration` and `y` are excluded from inference. Results show raw score,
+calibrated probability, rank, and priority. CSV-only customers cannot be
+assigned to staff until they are imported through the database customer-import
+workflow.
 
-Demonstrates practical outreach prioritization under capacity limits and server-side RBAC.
-
-## 6. Capacity analysis — 1.5 minutes
+## 6. Capacity Analysis — 1.5 minutes
 
 1. Open **Capacity Analysis**.
-2. Select an authorized campaign when required.
-3. Load the sample customer batch.
-4. Choose a capacity such as 20% and click **Analyze capacity**.
+2. Select an authorized campaign where required.
+3. Load the available in-memory CSV/customer batch.
+4. Choose a capacity percentage and enter a contact cost if supported by the
+   current screen.
+5. Click **Analyze Scenario**.
 
-Expected: selected customer count, average calibrated probability, expected responders estimate, capacity usage, selected queue, and the API-backed chart appear. The queue preserves raw-score ranking. Explain that Top-K uses floor-based selection, with 100% selecting all available customers.
+Expected: metric cards, selected customers, expected responders, average
+probability, and the ranked queue appear from the API response. The selected
+queue contains the top K customers according to the existing ranking. The
+implementation uses `floor(N × capacity_percentage / 100)`, with 100% selecting
+all available customers. Pagination is used for long ranked queues.
 
-Demonstrates efficiency-versus-coverage decision support.
+Expected responders are model estimates, not guaranteed subscriptions.
 
-## 7. Campaign Insights — 30 seconds
+## 7. Campaign Insights and Model Intelligence — 1 minute
 
-Click the clover/insights control in the dashboard header.
+Open the Campaign Insights control and then **Model Intelligence**.
 
-Expected: a compact panel shows verified historical response rate, held-out ROC-AUC/PR-AUC, and calibration guidance. It identifies these as historical/evaluation signals rather than live performance.
+Expected: verified historical aggregate metrics, model name, calibration method,
+evaluation metrics, and global top-five feature importance are shown. Explain
+that global feature importance is not a customer-specific causal explanation.
+Point out Tuned Gradient Boosting, Sigmoid/Platt calibration, duration
+exclusion, and separate ranking/probability semantics.
 
-## 8. Model Intelligence — 1 minute
+## 8. Manager restrictions — 1 minute
 
-Open **Model Intelligence** and point out Tuned Gradient Boosting, Sigmoid/Platt calibration, ROC-AUC, Brier score, the verified top-five global feature-importance values, and the duration-excluded note.
+Log out and sign in with the approved Manager credentials.
 
-Expected: the section explains that importance is global model importance, not a customer-specific causal explanation.
+Expected:
 
-## 9. Manager restrictions — 1 minute
+- Only owned or otherwise authorized campaigns are available.
+- Prioritization and Capacity Analysis require an authorized campaign.
+- Staff allocation lists eligible active staff only.
+- Another Manager's campaign is rejected by the backend even if a client sends
+  its ID manually.
 
-Log out, sign in with `MANAGER_EMAIL` and `MANAGER_PASSWORD`, and open campaigns, assignments, prioritization, and capacity analysis. Attempt to select or request another manager's campaign.
+Frontend visibility is not the security boundary; the backend performs the
+authorization checks.
 
-Expected: only owned/authorized workflows are available and cross-manager access is rejected by the backend, even if a client supplies another campaign ID.
+## 9. Staff Customer Info and contact logging — 1.5 minutes
 
-## 10. Staff assigned-customer workflow — 1.5 minutes
+Log out and sign in with the approved Staff credentials. Open **My Customers**
+and select an assigned customer.
 
-Log out and sign in with `STAFF_EMAIL` and `STAFF_PASSWORD`. Open **My Customers**, select an assigned customer, review details/history, enter channel/outcome/duration/notes, and click **Save contact**.
+Expected: only authorized customer-campaign assignments are visible. Customer
+details, permitted contact history, last contacted date, previous outcome, and a
+contact timeline appear. The compact **AI Priority / View explanation** panel
+uses the same customer-specific SHAP behavior as AI Prediction.
 
-Expected: only assigned customer/campaign pairs are visible; permitted contact history is shown; the backend derives `contacted_by` from the authenticated user; staff cannot use prioritization or capacity analysis.
+Submit one safe contact outcome using approved disposable data. The backend
+derives `contacted_by` from the authenticated user. Eligibility is shown as
+unavailable when consent and cooldown policy data are not stored; the UI must
+not invent a contact rule.
 
-## 11. Logout — 30 seconds
+## 10. Logout — 30 seconds
 
 Click **Log out**.
 
-Expected: protected dashboard state closes, in-memory authentication is cleared, and protected sections request sign-in again.
+Expected: in-memory authentication is cleared, protected sections close or
+request sign-in, and no token is persisted in localStorage or sessionStorage.
 
 ## Optional Swagger handover
 
-Show `/docs` routes including `/api/auth/login`, `/api/predict`, `/api/prioritize`, `/api/capacity-analysis`, `/api/campaign-assignments`, `/api/contacts`, and `/api/predictions`. Use only disposable test data and never point destructive tests at `bankingai_db`.
+Use `/docs` to show the implemented authentication, CRUD, customer import,
+assignment, contact, prediction, explanation, in-memory prioritization, and
+in-memory capacity-analysis APIs. Use disposable test data only and never point
+destructive operations at a production database.

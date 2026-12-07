@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .data_service import ProjectDataService
+from .explanation_service import ExplanationService
 from .ml_service import BankingModelService
 from .routes import router
 
@@ -84,6 +85,7 @@ def _json_safe(value):
 async def lifespan(app: FastAPI):
     app.state.model_service = BankingModelService(PROJECT_ROOT)
     app.state.data_service = ProjectDataService(PROJECT_ROOT)
+    app.state.explanation_service = ExplanationService(PROJECT_ROOT, app.state.model_service)
     yield
 
 
